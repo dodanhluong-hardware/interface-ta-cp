@@ -5722,6 +5722,7 @@ function cfgMfxReady() {
     const keys = Object.keys(cfg.mfx);
     for (let i = 0; i < keys.length; i += 1) {
       cfgMsg(`Đang gửi hiệu ứng ${i + 1}/${keys.length}...`);
+      if (!connected && previewDevice) { extState[keys[i]] = cfg.mfx[keys[i]]; continue; } // xem trước: chỉ hiện trên App
       if (!connected) { r.failed += keys.length - i; r.total += keys.length - i; break; }
       const k = keys[i];
       if (extState) extState[k] = cfg.mfx[k];
@@ -5776,6 +5777,7 @@ function syncMusicMasterControl() {
 }
 syncMusicMasterControl();
 
+let previewDevice = false; // 20261211: xem trước SP2026 đang giả một mạch (khối cuối file)
 /* ===== 20261208 FX2: cổng tiếng mic (mã open-gate), Plate reverb, giảm nhiễu mic thử nghiệm (mã open-ns) =====
  * Firmware FX2-134 báo bit 10..12; ext id 0x60..0x64 (cổng), 0x70..0x71 (reverb), 0x78 (giảm nhiễu);
  * đọc ở trang 2 của event 0x8A. Firmware cũ không gửi trang 2: các ô này hiện "chưa hỗ trợ". */
@@ -5916,7 +5918,7 @@ function renderVxUi() {
   const entry = document.getElementById('ext-entry');
   [['gate', DSP_CAP_MIC_GATE], ['ns', DSP_CAP_MIC_NS], ['plate', DSP_CAP_PLATE_REVERB], ['idle', DSP_CAP_MIC_GATE]].forEach(([id, cap]) => {
     const ui = vxUi[id];
-    ui.card.hidden = id === 'plate' ? !(connected && vxCap(cap)) : !vxUnlocked.has(id);
+    ui.card.hidden = id === 'plate' ? !((connected || previewDevice) && vxCap(cap)) : !vxUnlocked.has(id);
     // cổng im lặng chỉ có từ firmware -138 (trang 2 định dạng 2)
     const idOk = ok && (id !== 'idle' || extState.vxFmt >= 2);
     const note = ui.card.querySelector('.vx-note');
@@ -5946,7 +5948,7 @@ function renderVxUi() {
   const roomName = document.getElementById('rv-room')?.closest('.dyn-fader')?.querySelector('span');
   if (roomName) {
     if (!roomName.dataset.base) roomName.dataset.base = roomName.textContent;
-    roomName.textContent = connected && vxCap(DSP_CAP_PLATE_REVERB) ? 'Độ dày (Diffusion)' : roomName.dataset.base;
+    roomName.textContent = (connected || previewDevice) && vxCap(DSP_CAP_PLATE_REVERB) ? 'Độ dày (Diffusion)' : roomName.dataset.base;
   }
 }
 
@@ -5989,3 +5991,55 @@ function renderVxUi() {
   };
 }
 renderVxUi();
+
+/* ===== 20261211: Xem trước (mã SP2026) mở mọi chức năng để chỉnh rồi xuất cấu hình gửi khách =====
+ * App giả một mạch firmware mới nhất với thông số mặc định của firmware; không gửi gì xuống đâu.
+ * Thoát xem trước hoặc bấm kết nối là bỏ mạch giả ngay, để thông số thật của mạch không bị lẫn.
+ * Các chức năng cần mã (open-gate, open-ns, open-quiet, ...) vẫn phải nhập mã như cũ. */
+const PREVIEW_CAPS = DSP_CAP_EXT_CONFIG | DSP_CAP_MUSIC_FX | DSP_CAP_MIC_GATE | DSP_CAP_PLATE_REVERB | DSP_CAP_MIC_NS;
+let previewSaved = null; // giữ thông số đã chỉnh khi thoát rồi vào lại xem trước
+
+function previewDefaultState() {
+  const st = { musicBoost: 0, micBoost: 0, boostMax: 1200, compOn: MICCOMP_DEFAULT.on, compThr: MICCOMP_DEFAULT.thr,
+    compRatio: MICCOMP_DEFAULT.ratio, compAtk: MICCOMP_DEFAULT.atk, compRel: MICCOMP_DEFAULT.rel, compPre: MICCOMP_DEFAULT.pre,
+    fxOk: true, vxOk: true, ...GATE_DEFAULT, rvHighcut: 8000, rvMod: 1, nsLevel: 0, nsDry: 30, vxFmt: 2, idleOn: 0, ...IDLE_DEFAULT };
+  FX_DEFS.forEach((d) => { st[d.on] = 0; Object.assign(st, d.defaults); });
+  return st;
+}
+
+function previewRender() {
+  renderExtUi();
+  renderFxUi();
+}
+
+function previewDeviceOn() {
+  if (connected || previewDevice) return;
+  previewDevice = true;
+  firmwareCapabilities |= PREVIEW_CAPS;
+  extState = previewSaved || previewDefaultState();
+  previewRender();
+}
+
+function previewDeviceOff() {
+  if (!previewDevice) return;
+  previewDevice = false;
+  previewSaved = extState;
+  firmwareCapabilities = 0;
+  extState = null;
+  previewRender();
+}
+
+cfgMfxReady = function () {
+  return (connected || previewDevice) && fxSupported() && !!extState && !!extState.fxOk;
+};
+
+{
+  previewForm?.addEventListener('submit', () => {
+    if (document.body.classList.contains('preview-mode')) previewDeviceOn();
+  });
+  btnPreviewExit?.addEventListener('click', previewDeviceOff);
+  const baseShowConnect = showConnectScreen;
+  showConnectScreen = function (...args) { previewDeviceOff(); return baseShowConnect(...args); };
+  const baseConnect = connectBleWeb;
+  connectBleWeb = function (...args) { previewDeviceOff(); return baseConnect(...args); };
+}
